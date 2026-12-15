@@ -299,3 +299,111 @@ test('detects SendGrid API key', () => {
   assert.equal(found.length, 1);
   assert.equal(found[0].type, 'SendGrid API Key');
 });
+
+// ── H2: new dedicated formats ─────────────────────────────────────────────────
+
+test('detects Google API key', () => {
+  const diff = makeDiff('app.js', ['const key = "AIzaSyD-9tSrke72PouQMnMX-a7eZSW0jkFMBWQ";']);
+  const found = parseDiff(diff);
+  assert.equal(found.length, 1);
+  assert.equal(found[0].type, 'Google API Key');
+});
+
+test('detects a JWT', () => {
+  const jwt = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PYZeUxb5T2Yo';
+  const diff = makeDiff('auth.js', [`const token = "${jwt}";`]);
+  const found = parseDiff(diff);
+  assert.equal(found.length, 1);
+  assert.equal(found[0].type, 'JWT');
+});
+
+test('detects an npm token', () => {
+  const diff = makeDiff('.npmrc', ['//registry.npmjs.org/:_authToken=npm_' + 'a'.repeat(36)]);
+  const found = parseDiff(diff);
+  assert.equal(found.length, 1);
+  assert.equal(found[0].type, 'npm token');
+});
+
+test('detects the newer sk-proj- OpenAI key format (hyphens/underscores allowed)', () => {
+  const diff = makeDiff('openai.js', ['const key = "sk-proj-AbCdEf12345_-9876543210QwErTyUiOp1234567890";']);
+  const found = parseDiff(diff);
+  assert.equal(found.length, 1);
+  assert.equal(found[0].type, 'OpenAI API Key');
+});
+
+// ── H2: unquoted assignment-style leaks ───────────────────────────────────────
+
+test('detects unquoted .env-style password assignment', () => {
+  const diff = makeDiff('.env', ['DB_PASSWORD=Str0ngP4ssw0rdForRealz2024']);
+  const found = parseDiff(diff);
+  assert.equal(found.length, 1);
+  assert.equal(found[0].type, 'Password assignment');
+});
+
+test('detects unquoted .env-style secret assignment', () => {
+  const diff = makeDiff('.env', ['APP_SECRET=abc123XYZsecretvalue1234567890']);
+  const found = parseDiff(diff);
+  assert.equal(found.length, 1);
+  assert.equal(found[0].type, 'Secret or token assignment');
+});
+
+test('detects unquoted .env-style API key assignment', () => {
+  const diff = makeDiff('.env', ['STRIPE_API_KEY=abc123XYZsecretvalue1234567890']);
+  const found = parseDiff(diff);
+  assert.equal(found.length, 1);
+  assert.equal(found[0].type, 'Generic API key');
+});
+
+test('detects unquoted generic api_key assignment with digits', () => {
+  const diff = makeDiff('config.js', ['const api_key = sk1234567890abcdefGHIJKLMN;']);
+  const found = parseDiff(diff);
+  assert.equal(found.length, 1);
+  assert.equal(found[0].type, 'Generic API key');
+});
+
+// ── H2: false-positive guardrails for the now-unquoted assignment rules ───────
+
+test('does NOT flag unquoted process.env reference (dotted, false positive guard)', () => {
+  const diff = makeDiff('config.js', ['const api_key = process.env.API_KEY;']);
+  const found = parseDiff(diff);
+  assert.equal(found.length, 0);
+});
+
+test('does NOT flag unquoted os.environ reference (dotted, false positive guard)', () => {
+  const diff = makeDiff('config.py', ['password = os.environ.get("DB_PASSWORD")']);
+  const found = parseDiff(diff);
+  assert.equal(found.length, 0);
+});
+
+test('does NOT flag variable-to-variable password assignment (this.password = hashedPassword)', () => {
+  const diff = makeDiff('auth.js', ['this.password = hashedPassword;']);
+  const found = parseDiff(diff);
+  assert.equal(found.length, 0);
+});
+
+test('does NOT flag variable-to-variable password assignment (user.password = plainPassword)', () => {
+  const diff = makeDiff('auth.js', ['user.password = plainPassword;']);
+  const found = parseDiff(diff);
+  assert.equal(found.length, 0);
+});
+
+test('does NOT flag ordinary numeric config assignments', () => {
+  const diff = makeDiff('config.js', [
+    'const requestTimeoutMs = 30000;',
+    'const maxRetryCount = 5;',
+  ]);
+  const found = parseDiff(diff);
+  assert.equal(found.length, 0);
+});
+
+test('does NOT flag a destructured secret binding with no literal value', () => {
+  const diff = makeDiff('app.js', ['const { secret } = getConfig();']);
+  const found = parseDiff(diff);
+  assert.equal(found.length, 0);
+});
+
+test('does NOT flag a function-call assignment to a secret-named variable', () => {
+  const diff = makeDiff('auth.js', ['const secretToken = generateSecretToken();']);
+  const found = parseDiff(diff);
+  assert.equal(found.length, 0);
+});

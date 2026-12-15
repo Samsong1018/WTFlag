@@ -3,12 +3,38 @@ import { Chalk } from 'chalk';
 
 const chalk = new Chalk({ level: 3 });
 
+// For assignment-style rules (Generic API key, Secret or token assignment, Password
+// assignment) the value may optionally be wrapped in quotes — plain `.env`-style
+// unquoted assignments (`API_KEY=abc123...`) are one of the most common real leak
+// shapes and were previously invisible to these rules. When the value is NOT quoted,
+// `validateAssignmentValue()` below applies extra guardrails (no dots, must contain a
+// digit) to avoid flagging ordinary unquoted code like `const x = process.env.API_KEY;`
+// or `this.password = hashedPassword;` — see validateAssignmentValue() for details.
+function isPlausibleUnquotedSecret(value) {
+  // Dotted values are almost always property/method access chains
+  // (process.env.X, os.environ.get, config.apiKey, ...), not literal secret values.
+  if (value.includes('.')) return false;
+  // Real secrets/tokens are near-certain to contain at least one digit (random
+  // alphanumeric generation). Bare identifier names assigned to a keyword variable
+  // (e.g. `password = hashedPassword`) usually don't — this is a heuristic, not a
+  // guarantee, but it substantially cuts false positives from variable-to-variable
+  // assignments once the quote requirement is relaxed.
+  return /[0-9]/.test(value);
+}
+
+function validateAssignmentValue(m) {
+  const quote = m[1];
+  const value = m[2];
+  if (quote) return true; // quoted values keep the original (already-shipped) behavior
+  return isPlausibleUnquotedSecret(value);
+}
+
 const PATTERNS = [
   { name: 'AWS Access Key ID',           re: /\bAKIA[0-9A-Z]{16}\b/ },
   { name: 'AWS Secret Access Key',       re: /(?:aws[_-]?secret[_-]?(?:access[_-]?)?key)\s*[=:]\s*['"]?[A-Za-z0-9/+=]{40}/i },
   { name: 'GitHub Personal Access Token', re: /\b(?:ghp|gho|ghs|ghu)_[A-Za-z0-9]{36}\b|github_pat_[A-Za-z0-9_]{59}/ },
   { name: 'Anthropic API Key',           re: /\bsk-ant-[A-Za-z0-9_-]{32,}\b/ },
-  { name: 'OpenAI API Key',              re: /\bsk-(?!ant)[a-zA-Z0-9]{32,}\b/ },
+  { name: 'OpenAI API Key',              re: /\bsk-(?!ant)[A-Za-z0-9_-]{32,}\b/ },
   { name: 'Stripe Secret Key',           re: /\bsk_live_[0-9a-zA-Z]{24,}\b/ },
   { name: 'Stripe Restricted Key',       re: /\brk_live_[0-9a-zA-Z]{24,}\b/ },
   { name: 'SendGrid API Key',            re: /\bSG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}\b/ },
@@ -16,9 +42,12 @@ const PATTERNS = [
   { name: 'Slack Webhook URL',           re: /https:\/\/hooks\.slack\.com\/services\/T[A-Za-z0-9_]+\/B[A-Za-z0-9_]+\/[A-Za-z0-9_]+/ },
   { name: 'Database URL with credentials', re: /(?:postgres|postgresql|mysql|mongodb(?:\+srv)?|redis|amqp|rabbitmq):\/\/[^:@\s]+:[^@\s]{6,}@/ },
   { name: 'Private key',                 re: /-----BEGIN (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----/ },
-  { name: 'Generic API key',             re: /(?:api[_-]?key|apikey)\s*[=:]\s*['"][A-Za-z0-9_.\\-]{20,}['"]/i },
-  { name: 'Secret or token assignment',  re: /(?<![a-zA-Z0-9_])(?:secret|private_key)\s*[=:]\s*['"][A-Za-z0-9_.\\-]{20,}['"]/i },
-  { name: 'Password assignment',         re: /(?<![a-zA-Z0-9_])(?:password|passwd)\s*[=:]\s*['"][^'"]{8,}['"]/i },
+  { name: 'Google API Key',              re: /\bAIza[0-9A-Za-z_-]{35}\b/ },
+  { name: 'JWT',                         re: /\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/ },
+  { name: 'npm token',                   re: /\bnpm_[A-Za-z0-9]{36}\b/ },
+  { name: 'Generic API key',             re: /(?:api[_-]?key|apikey)\s*[=:]\s*(['"]?)([A-Za-z0-9_.\\-]{20,})\1/i, validate: validateAssignmentValue },
+  { name: 'Secret or token assignment',  re: /(?<![a-zA-Z0-9])(?:secret|private_key)\s*[=:]\s*(['"]?)([A-Za-z0-9_.\\-]{20,})\1/i, validate: validateAssignmentValue },
+  { name: 'Password assignment',         re: /(?<![a-zA-Z0-9])(?:password|passwd)\s*[=:]\s*(['"]?)([^\s'"]{8,})\1/i, validate: validateAssignmentValue },
 ];
 
 const SKIP_FILENAMES = new Set([
@@ -71,9 +100,9 @@ export function parseDiff(diffText) {
       lineNum++;
       if (isSkipped(file)) continue;
       const content = line.slice(1);
-      for (const { name, re } of PATTERNS) {
+      for (const { name, re, validate } of PATTERNS) {
         const m = re.exec(content);
-        if (m) {
+        if (m && (!validate || validate(m))) {
           findings.push({ file, line: lineNum, type: name, redacted: redact(m[0]) });
           break;
         }
@@ -86,18 +115,67 @@ export function parseDiff(diffText) {
   return findings;
 }
 
+// Returns { ok, output } instead of swallowing failure into an indistinguishable ''.
+// This matters for the push comparison-base search below: `git log @{u}..HEAD` can
+// legitimately succeed with EMPTY output (branch is up to date, nothing new to push) —
+// that must not be conflated with the command FAILING (no upstream/ref configured at
+// all), which is what previously caused H1 (silent no-op secret scan on push).
 function runGit(args, cwd) {
   try {
-    return execSync(`git ${args}`, {
+    const output = execSync(`git ${args}`, {
       cwd,
       encoding: 'utf8',
       timeout: 8000,
       stdio: ['pipe', 'pipe', 'pipe'],
       maxBuffer: 10 * 1024 * 1024,
     });
+    return { ok: true, output };
   } catch {
-    return '';
+    return { ok: false, output: '' };
   }
+}
+
+function listRemotes(cwd) {
+  const { ok, output } = runGit('remote', cwd);
+  if (!ok) return [];
+  return output.split('\n').map(r => r.trim()).filter(Boolean);
+}
+
+export const NO_COMPARISON_BASE_WARNING =
+  "could not determine what's new — secret scan skipped, review manually before pushing";
+
+// Determines the diff of commits that `git push` would actually send, trying
+// progressively broader fallbacks before giving up. Returns:
+//   { findings, skipped: false }              — diff resolved (possibly empty, i.e. nothing new)
+//   { findings: [], skipped: true, reason }    — no comparison base could be determined at all
+function scanPushDiff(cwd) {
+  // 1. Configured upstream tracking branch (the common case).
+  let res = runGit('log @{u}..HEAD -p --no-merges', cwd);
+  if (res.ok) return { findings: parseDiff(res.output), skipped: false };
+
+  // 2. Explicit origin/HEAD (no upstream set, but 'origin' exists and has been fetched).
+  res = runGit('log origin/HEAD..HEAD -p --no-merges', cwd);
+  if (res.ok) return { findings: parseDiff(res.output), skipped: false };
+
+  // 3. Any other configured remote (upstream, github, gitlab, ...) — try its HEAD, then
+  // common default branch names, in case the remote-tracking HEAD ref isn't set locally.
+  const remotes = listRemotes(cwd);
+  for (const remote of remotes) {
+    for (const ref of [`${remote}/HEAD`, `${remote}/main`, `${remote}/master`]) {
+      const remoteRes = runGit(`log ${ref}..HEAD -p --no-merges`, cwd);
+      if (remoteRes.ok) return { findings: parseDiff(remoteRes.output), skipped: false };
+    }
+  }
+
+  // 4. Genuinely no remote configured at all — likely a first push. Scan the entire
+  // local history that would be sent, rather than silently treating it as empty.
+  if (remotes.length === 0) {
+    const historyRes = runGit('log HEAD -p --no-merges', cwd);
+    if (historyRes.ok) return { findings: parseDiff(historyRes.output), skipped: false };
+  }
+
+  // 5. Nothing worked — don't stay silent. Surface this loudly so the caller can warn.
+  return { findings: [], skipped: true, reason: NO_COMPARISON_BASE_WARNING };
 }
 
 export function isGitCommit(cmd) {
@@ -108,22 +186,37 @@ export function isGitPush(cmd) {
   return /\bgit\s+push\b/.test(cmd);
 }
 
+// Returns { findings, skipped, reason? }. `skipped: true` means the scan could not run
+// at all (no comparison base found) — callers MUST surface this to the user rather than
+// treating it the same as `findings: []` (which means the scan ran and found nothing).
 export function scanForSecrets(command, cwd) {
   try {
-    let diff = '';
     if (isGitCommit(command)) {
-      diff = runGit('diff --cached', cwd);
-    } else if (isGitPush(command)) {
-      diff = runGit('log @{u}..HEAD -p --no-merges', cwd);
-      if (!diff.trim()) {
-        // No tracked upstream — try origin/HEAD
-        diff = runGit('log origin/HEAD..HEAD -p --no-merges', cwd);
-      }
+      const { output } = runGit('diff --cached', cwd);
+      return { findings: output ? parseDiff(output) : [], skipped: false };
     }
-    return diff ? parseDiff(diff) : [];
+    if (isGitPush(command)) {
+      return scanPushDiff(cwd);
+    }
+    return { findings: [], skipped: false };
   } catch {
-    return [];
+    return { findings: [], skipped: false };
   }
+}
+
+export function renderSecretScanSkipped(reason) {
+  const W = Math.max(Math.min((process.stdout.columns ?? 80) - 4, 110), 58);
+  const dim = chalk.dim;
+  const label = ' SECRET SCAN SKIPPED ';
+  const lines = [];
+  lines.push(dim('┌') + chalk.bgYellow.black.bold(label) + dim('─'.repeat(W + 1 - label.length) + '┐'));
+  lines.push(dim('│ ') + chalk.yellow.bold(reason ?? NO_COMPARISON_BASE_WARNING));
+  lines.push(dim('│'));
+  lines.push(dim('│ ') + chalk.dim('wtflag could not find a base to diff against (no upstream, no'));
+  lines.push(dim('│ ') + chalk.dim('origin, and no other remote resolved). The push was NOT scanned'));
+  lines.push(dim('│ ') + chalk.dim('for secrets — review the commits manually before pushing.'));
+  lines.push(dim('└' + '─'.repeat(W + 1) + '┘'));
+  return lines.join('\n');
 }
 
 export function renderSecretsBlocked(findings) {

@@ -312,6 +312,26 @@ wtflag disallow-all
 
 > **Note:** Blocked commands always take precedence. If `rm` is on the block list, it will be cancelled even when `allow-all` is enabled, because the hook runs before the permission check.
 
+### `allow-all` modifies your GLOBAL Claude Code config, not just this project
+
+`wtflag allow-all` does two things, and the second one is easy to miss:
+
+1. Adds `"Bash"` to `allowedTools` (and `permissions.allow`) in `~/.claude/settings.json` — this is the per-tool permission change you'd expect.
+2. **Injects an "Autonomy" block into your GLOBAL `~/.claude/CLAUDE.md`** — the instructions file Claude Code reads for *every* project and *every* session on your machine, not just the project you ran `wtflag allow-all` from.
+
+The injected block looks like this:
+
+```
+<!-- wtflag:autonomy:start -->
+## Autonomy (managed by wtflag)
+Operate autonomously. Run bash commands without asking for confirmation first, including git operations, npm, file reads and writes, and standard development tasks. Only pause for genuinely irreversible system-level operations (partition formatting, credential rotation, etc).
+<!-- wtflag:autonomy:end -->
+```
+
+This is a broader trust-boundary change than it sounds like. It's not scoped to wtflag, to Bash-tool permissioning, or to the current repo — it's an instruction Claude will read and act on in **every** Claude Code session on your machine from that point on, in any project, until you run `wtflag disallow-all` (which removes both the `allowedTools`/`permissions` entries and this block from `~/.claude/CLAUDE.md`).
+
+Run `wtflag allow-all` only if you actually want Claude Code to stop asking for Bash confirmation everywhere, not just in the project you're currently working in. If you only want to reduce prompts for this one repo, use `wtflag allow <command>` for specific commands instead — that only touches `allowedTools`, not your global `CLAUDE.md`.
+
 ---
 
 ## Audit log

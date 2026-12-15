@@ -8,7 +8,7 @@ import { getEffectiveConfig } from './project-config.js';
 import { BUILTIN } from './profiles.js';
 import { checkDanger } from './danger.js';
 import { appendLog } from './log.js';
-import { scanForSecrets, isGitCommit, isGitPush, renderSecretsBlocked, renderSecretsWarning } from './secrets.js';
+import { scanForSecrets, isGitCommit, isGitPush, renderSecretsBlocked, renderSecretsWarning, renderSecretScanSkipped } from './secrets.js';
 
 export async function runHook({ dryRun = false } = {}) {
   const isDryRun = dryRun || process.env.WTFLAG_DRY_RUN === '1';
@@ -79,17 +79,32 @@ export async function runHook({ dryRun = false } = {}) {
       // Never block Claude Code due to wtflag errors
     }
 
-    // 3. Secret scan — block git push if secrets found, warn on git commit
+    // 3. Secret scan — block git push if secrets found, warn on git commit.
+    // If the scan couldn't determine what's actually new (no upstream/origin/remote
+    // resolved), that must be surfaced loudly, not treated as "no secrets found".
     let secretFindings = [];
+    let secretScanSkipped = false;
+    let secretScanSkippedReason = null;
     try {
       if (isGitCommit(command) || isGitPush(command)) {
-        secretFindings = scanForSecrets(command, process.cwd());
+        const result = scanForSecrets(command, process.cwd());
+        secretFindings = result.findings;
+        secretScanSkipped = result.skipped;
+        secretScanSkippedReason = result.reason ?? null;
+
         if (secretFindings.length > 0 && isGitPush(command)) {
           const box = renderSecretsBlocked(secretFindings);
           process.stderr.write('\n' + box + '\n\n');
           sendToWatcher(box);
           appendLog({ command, cwd: process.cwd(), blocked: true, blockedBy: 'secrets', blockedType: 'secrets', secretsFound: secretFindings.map(({ file, line, type }) => ({ file, line, type })), danger: [] });
           process.exit(2);
+        }
+
+        if (secretScanSkipped && isGitPush(command)) {
+          const box = renderSecretScanSkipped(secretScanSkippedReason);
+          process.stderr.write('\n' + box + '\n\n');
+          sendToWatcher(box);
+          appendLog({ command, cwd: process.cwd(), blocked: false, blockedBy: null, secretScanSkipped: true, danger: [] });
         }
       }
     } catch {
