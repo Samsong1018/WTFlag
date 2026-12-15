@@ -25,6 +25,7 @@ import { showStatus } from '../src/status.js';
 import { explainDiff } from '../src/diff.js';
 import { generateReport } from '../src/report.js';
 import { checkDanger, listCustomRules, addCustomRule, removeCustomRule } from '../src/danger.js';
+import { showWater } from '../src/water-report.js';
 
 program
   .name('wtflag')
@@ -244,6 +245,16 @@ program
       }
     }
   });
+
+// --- Water estimate ---
+
+program
+  .command('water')
+  .description("Estimate how much water Claude's token usage has cost (this session + total)")
+  .option('--session <id>', 'session id to report on (default: current session)')
+  .option('--metric', 'show mL / liters instead of fl oz / gallons')
+  .option('--json', 'print raw numbers as JSON')
+  .action(showWater);
 
 // --- Audit log ---
 

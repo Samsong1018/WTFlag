@@ -403,6 +403,29 @@ Uses `paplay` (Linux/PulseAudio), `ffplay` (Linux fallback), `afplay` (macOS), o
 
 ---
 
+## Water usage estimate
+
+```bash
+wtflag water              # this session + all-time total
+wtflag water --metric     # mL / liters instead of fl oz / gallons
+wtflag water --json       # raw numbers (mL)
+wtflag water --session <id>
+```
+
+Reads token counts from Claude Code's transcripts in `~/.claude/projects` and turns them into a rough water estimate: tokens → energy (Wh) → water, counting both datacenter cooling and the water used to generate the electricity. "This session" uses `CLAUDE_CODE_SESSION_ID` when run inside Claude Code, otherwise the most recently active session.
+
+It's an estimate, not a measurement. Anthropic doesn't publish per-token energy or water figures. Override any factor in `~/.config/wtflag/config.json`:
+
+```json
+"water": {
+  "whPerOutputToken": 0.001,
+  "whPerInputToken": 0.0001,
+  "whPerCacheWriteToken": 0.0001,
+  "whPerCacheReadToken": 0.00001,
+  "litersPerKwh": 3.69
+}
+```
+
 ## Danger detection
 
 wtflag checks the full raw command string (including pipe chains) against a set of built-in rules before execution:

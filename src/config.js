@@ -227,3 +227,13 @@ export function setSoundEnabled(enabled) {
   config.sound = enabled;
   writeConfig(config);
 }
+
+// --- Water estimate factors (optional overrides for `wtflag water`) ---
+
+export function getWaterFactors() {
+  const w = readConfig().water;
+  if (!w || typeof w !== 'object') return {};
+  return Object.fromEntries(
+    Object.entries(w).filter(([, v]) => typeof v === 'number' && Number.isFinite(v) && v >= 0)
+  );
+}
