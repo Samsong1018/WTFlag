@@ -26,11 +26,9 @@ export const PROJECTS_DIR = join(homedir(), '.claude', 'projects');
 
 const EMPTY_TOTALS = Object.freeze({ input: 0, output: 0, cacheWrite: 0, cacheRead: 0, messages: 0 });
 
-// Parse one transcript's JSONL text into token totals. Claude Code writes the
-// same API response several times (one line per content block), each with
-// identical usage, so responses are de-duplicated by message id.
-export function tokensFromTranscript(text, seen = new Set()) {
-  let totals = { ...EMPTY_TOTALS };
+// Every assistant response with usage in one transcript's JSONL text, as
+// { key, usage }. key is the API message id (or a fallback id; may be null).
+export function* usageEntries(text) {
   for (const line of text.split('\n')) {
     if (!line.includes('"usage"')) continue;
     let entry;
@@ -38,18 +36,29 @@ export function tokensFromTranscript(text, seen = new Set()) {
     const msg = entry?.message;
     const u = msg?.usage;
     if (!u || msg.role !== 'assistant') continue;
-    const key = msg.id ?? entry.requestId ?? entry.uuid;
+    yield {
+      key: msg.id ?? entry.requestId ?? entry.uuid ?? null,
+      usage: {
+        input: u.input_tokens ?? 0,
+        output: u.output_tokens ?? 0,
+        cacheWrite: u.cache_creation_input_tokens ?? 0,
+        cacheRead: u.cache_read_input_tokens ?? 0,
+      },
+    };
+  }
+}
+
+// Parse one transcript's JSONL text into token totals. Claude Code writes the
+// same API response several times (one line per content block), each with
+// identical usage, so responses are de-duplicated by message id.
+export function tokensFromTranscript(text, seen = new Set()) {
+  let totals = { ...EMPTY_TOTALS };
+  for (const { key, usage } of usageEntries(text)) {
     if (key) {
       if (seen.has(key)) continue;
       seen.add(key);
     }
-    totals = {
-      input: totals.input + (u.input_tokens ?? 0),
-      output: totals.output + (u.output_tokens ?? 0),
-      cacheWrite: totals.cacheWrite + (u.cache_creation_input_tokens ?? 0),
-      cacheRead: totals.cacheRead + (u.cache_read_input_tokens ?? 0),
-      messages: totals.messages + 1,
-    };
+    totals = addTotals(totals, { ...usage, messages: 1 });
   }
   return totals;
 }

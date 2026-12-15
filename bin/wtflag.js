@@ -254,6 +254,7 @@ program
   .option('--session <id>', 'session id to report on (default: current session)')
   .option('--metric', 'show mL / liters instead of fl oz / gallons')
   .option('--json', 'print raw numbers as JSON')
+  .option('--sync', 'just update the saved ledger (for a SessionEnd hook)')
   .action(showWater);
 
 // --- Audit log ---
